@@ -1,0 +1,4 @@
+{
+  "error": "unknown API endpoint: /api/nope",
+  "kind": "not-found"
+}

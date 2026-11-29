@@ -1,0 +1,5 @@
+{
+  "allowed": [{ "host": "claude.com", "sandbox": "demo" }],
+  "blocked": [],
+  "fetchedAt": "2026-11-29T17:55:00Z"
+}

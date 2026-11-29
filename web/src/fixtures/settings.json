@@ -1,0 +1,9 @@
+{
+  "settings": {
+    "binary": "sbx",
+    "cloud": false,
+    "timeoutSeconds": 15
+  },
+  "path": "/Users/you/Library/Application Support/sbx-ui/settings.json",
+  "uiVersion": "0.1.0"
+}

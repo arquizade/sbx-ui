@@ -1,0 +1,21 @@
+{
+  "rules": [
+    {
+      "id": "r-1",
+      "name": "default-ai-services",
+      "policy_id": "default",
+      "scope": "global",
+      "applies_to": "all",
+      "resource_type": "network",
+      "decision": "allow",
+      "resources": ["claude.com:443"],
+      "origin": "built-in",
+      "layer": "default",
+      "status": "active",
+      "editable": false,
+      "provenance": { "created_via": "default" },
+      "actions": ["net:connect:tcp"]
+    }
+  ],
+  "fetchedAt": "2026-11-29T17:55:00Z"
+}

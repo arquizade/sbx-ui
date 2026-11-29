@@ -1,0 +1,17 @@
+# Secret scanning for ./security.sh.
+#
+# Extends the built-in rule set (provider tokens, private keys, generic
+# credentials) and skips trees that are vendored or generated, so a finding is
+# always a file this repository owns.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "vendored dependencies and build output"
+paths = [
+  '''node_modules/''',
+  '''web/node_modules/''',
+  '''dist/''',
+  '''web/dist/''',
+  '''coverage/''',
+]
