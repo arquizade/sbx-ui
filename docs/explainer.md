@@ -607,16 +607,22 @@ A later scan after the detach and platform-launcher changes found six more:
 | --- | --- | --- |
 | G702/G204 | `main.go` | local suppression: re-exec the same binary with its own flags, no shell |
 | G204 | `internal/terminal/terminal_darwin.go` | local suppression: fixed `osascript`, script passed as one argv value |
-| G204 | `internal/browser/browser_darwin.go` | local suppression: fixed `open`, URL passed as one argv value |
+| G204 | `internal/browser/browser_{darwin,linux,windows}.go` | local suppression: fixed platform opener, URL passed as one argv value |
 | G302 | `main.go` | detached log file `0644` → `0600` |
 | G306 | `main.go` | pid file `0644` → `0600` |
 
-The two file-mode findings were fixed in code; the four exec findings are
-intentional argv-only launches and are suppressed locally.
+The two file-mode findings were fixed in code. The re-exec, terminal, and
+browser-opener paths are intentional argv-only launches and are suppressed
+locally.
+
+A single `gosec` run only loads files matching the host `GOOS`, so a macOS run
+never saw `browser_linux.go`; the Linux CI runner did. `security.sh` now scans
+`darwin`, `linux`, and `windows` explicitly, and supplies a temporary embed
+placeholder when `dist/` is absent so package loading stays clean.
 
 ### The suppressions
 
-The five `#nosec` markers are all local, with the reason written next to them:
+The `#nosec` markers are all local, with the reason written next to them:
 
 - `G204` in `internal/sbx/runner.go`: the server exists to run the
   user-configured `sbx` binary. Arguments are passed positionally, never through
@@ -626,8 +632,9 @@ The five `#nosec` markers are all local, with the reason written next to them:
   are passed as an argv slice, and no shell is involved.
 - `G204` in `internal/terminal/terminal_darwin.go`: `osascript` is a fixed
   executable and the AppleScript is a quoted argv value.
-- `G204` in `internal/browser/browser_darwin.go`: `open` is a fixed executable
-  and the URL is one argv value.
+- `G204` in `internal/browser/browser_{darwin,linux,windows}.go`: each uses a
+  fixed platform opener (`open`, `xdg-open`, or `rundll32`), and the URL is one
+  argv value rather than a shell string.
 - `G706` in `internal/web/server.go`: gosec's taint analysis cannot see that
   `%q` already escapes the tainted method and path.
 
@@ -648,8 +655,10 @@ A `#nosec` marker on (or directly above) the flagged line, naming the rule and
 the reason, keeps the suppression local: no global exclude list, so a genuinely
 new `G204` elsewhere still fails the run.
 
-`gosec` prints `Nosec: 5, Issues: 0`, so the suppression count is visible in CI
-output and a newly added one shows up as a changed number in review.
+`gosec` runs once per supported `GOOS`; each run prints `Nosec: 5` on macOS or
+`Nosec: 4` on Linux and Windows, with `Issues: 0`. The suppression count is
+visible in CI output, and a newly added one shows up as a changed number in
+review.
 
 ### Frontend
 

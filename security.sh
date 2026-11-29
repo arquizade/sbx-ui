@@ -55,9 +55,36 @@ step "go: known vulnerabilities in dependencies (govulncheck)"
 # actually calls, so it does not flag unused transitive packages.
 govulncheck ./...
 
-step "go: static security analysis (gosec)"
-gosec -quiet ./...
-ok "gosec clean"
+step "go: static security analysis (gosec, all supported GOOS)"
+# A host-only scan never loads another platform's build-tagged files: macOS
+# does not see browser_linux.go, and Linux does not see browser_darwin.go. Scan
+# every supported GOOS so a platform-specific finding cannot hide until CI.
+#
+# dist/ is gitignored, so a fresh checkout has nothing for `//go:embed all:dist`
+# to match. A temporary placeholder keeps package loading clean; it is removed
+# on exit and is not needed for static analysis.
+created_dist_dir=0
+created_placeholder=0
+if [ ! -d dist ]; then
+  mkdir -p dist
+  created_dist_dir=1
+fi
+if [ -z "$(find dist -type f -print -quit)" ]; then
+  : > dist/.security-placeholder
+  created_placeholder=1
+fi
+cleanup_dist() {
+  if [ "$created_placeholder" = 1 ]; then rm -f dist/.security-placeholder; fi
+  if [ "$created_dist_dir" = 1 ]; then rmdir dist 2>/dev/null || true; fi
+}
+trap cleanup_dist EXIT
+for target in darwin linux windows; do
+  printf '  %s\n' "$target"
+  GOOS="$target" gosec -quiet ./...
+done
+cleanup_dist
+trap - EXIT
+ok "gosec clean for darwin, linux and windows"
 
 # ---- frontend --------------------------------------------------------------
 
