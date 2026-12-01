@@ -11,6 +11,7 @@ vi.mock("../src/api", () => ({
 
 vi.mock("../src/views/Sandboxes", () => ({ default: () => <p>sandboxes view</p> }));
 vi.mock("../src/views/Policy", () => ({ default: () => <p>policy view</p> }));
+vi.mock("../src/views/Approvals", () => ({ default: () => <p>approvals view</p> }));
 vi.mock("../src/views/Activity", () => ({ default: () => <p>activity view</p> }));
 vi.mock("../src/views/Settings", () => ({ default: () => <p>settings view</p> }));
 
@@ -118,13 +119,16 @@ describe("App shell", () => {
     await waitFor(() => expect(statusMock).toHaveBeenCalledTimes(2));
   });
 
-  it("switches between all four tabs", async () => {
+  it("switches between all five tabs", async () => {
     render(<App />);
     await screen.findByText("sandboxes view");
 
     fireEvent.click(screen.getByRole("button", { name: /Policy/ }));
     expect(screen.getByText("policy view")).toBeTruthy();
     expect(screen.queryByText("sandboxes view")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Approvals/ }));
+    expect(screen.getByText("approvals view")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
     expect(screen.getByText("activity view")).toBeTruthy();

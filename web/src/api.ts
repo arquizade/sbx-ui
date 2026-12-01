@@ -54,13 +54,58 @@ export type SettingsResponse = {
   uiVersion: string;
 };
 
-export type SandboxAction = "start" | "stop" | "remove" | "exec";
+export type SandboxAction = "start" | "stop" | "remove" | "exec" | "run";
 
 export type SandboxActionResponse = {
   ok: boolean;
   name: string;
   action: SandboxAction;
 };
+
+export type PolicyMutationResponse = {
+  ok: boolean;
+  decision: "allow" | "deny";
+  sandbox: string;
+  hosts: string[];
+};
+
+export type PolicyCheckResponse = {
+  target: string;
+  sandbox: string;
+  result: string;
+  checkedAt: string;
+};
+
+export type ApprovalOption = {
+  id: string;
+  label: string;
+};
+
+export type Approval = {
+  id: string;
+  sandbox_name: string;
+  title: string;
+  detail: string;
+  created_at: string;
+  options: ApprovalOption[];
+};
+
+export type ApprovalInspectResponse = {
+  approval: Approval;
+  inspection: string;
+  fetchedAt: string;
+};
+
+export type CreateSandboxRequest = {
+  agent: string;
+  workspace: string;
+  name: string;
+};
+
+export type CreateEvent =
+  | { type: "output"; stream: string; data: string }
+  | { type: "done"; name: string }
+  | { type: "error"; error: string; kind?: string };
 
 export class ApiError extends Error {
   readonly status: number;
@@ -74,25 +119,88 @@ export class ApiError extends Error {
   }
 }
 
+async function responseError(res: Response): Promise<ApiError> {
+  const text = await res.text();
+  let message = text || `HTTP ${res.status}`;
+  let kind = "";
+  try {
+    const parsed = JSON.parse(text) as { error?: string; kind?: string };
+    message = parsed.error ?? message;
+    kind = parsed.kind ?? "";
+  } catch {
+    // Non-JSON error body (proxy failure, panic) — keep the raw text.
+  }
+  return new ApiError(message, res.status, kind);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: { "content-type": "application/json" },
     ...init,
   });
+  if (!res.ok) throw await responseError(res);
   const text = await res.text();
-  if (!res.ok) {
-    let message = text || `HTTP ${res.status}`;
-    let kind = "";
-    try {
-      const parsed = JSON.parse(text) as { error?: string; kind?: string };
-      message = parsed.error ?? message;
-      kind = parsed.kind ?? "";
-    } catch {
-      // Non-JSON error body (proxy failure, panic) — keep the raw text.
-    }
-    throw new ApiError(message, res.status, kind);
-  }
   return (text ? JSON.parse(text) : undefined) as T;
+}
+
+function parseSSE(block: string): { event: string; data: string } | null {
+  let event = "message";
+  const data: string[] = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+  }
+  return data.length > 0 ? { event, data: data.join("\n") } : null;
+}
+
+async function createSandboxStream(
+  req: CreateSandboxRequest,
+  onEvent: (event: CreateEvent) => void,
+): Promise<void> {
+  const res = await fetch("/api/sandboxes", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) throw await responseError(res);
+  if (!res.body) throw new ApiError("streaming response unavailable", 0, "stream");
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let failure: string | null = null;
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let split = buffer.indexOf("\n\n");
+    while (split >= 0) {
+      const parsed = parseSSE(buffer.slice(0, split));
+      buffer = buffer.slice(split + 2);
+      if (parsed) {
+        let payload: unknown;
+        try {
+          payload = JSON.parse(parsed.data);
+        } catch {
+          throw new ApiError("invalid stream event", 0, "stream");
+        }
+        if (parsed.event === "output") {
+          const out = payload as { stream?: string; data?: string };
+          onEvent({ type: "output", stream: out.stream ?? "stdout", data: out.data ?? "" });
+        } else if (parsed.event === "done") {
+          const done = payload as { name?: string };
+          onEvent({ type: "done", name: done.name ?? req.name });
+        } else if (parsed.event === "error") {
+          const ev = payload as { error?: string; kind?: string };
+          failure = ev.error ?? "create failed";
+          onEvent({ type: "error", error: failure, kind: ev.kind });
+        }
+      }
+      split = buffer.indexOf("\n\n");
+    }
+  }
+  if (failure) throw new ApiError(failure, 200, "create");
 }
 
 export const api = {
@@ -100,6 +208,9 @@ export const api = {
 
   sandboxes: () =>
     request<{ sandboxes: Sandbox[]; count: number; fetchedAt: string }>("/api/sandboxes"),
+
+  createSandbox: (req: CreateSandboxRequest, onEvent: (event: CreateEvent) => void) =>
+    createSandboxStream(req, onEvent),
 
   startSandbox: (name: string) =>
     request<SandboxActionResponse>(`/api/sandboxes/${encodeURIComponent(name)}/start`, {
@@ -121,7 +232,34 @@ export const api = {
       method: "POST",
     }),
 
+  runSandbox: (name: string) =>
+    request<SandboxActionResponse>(`/api/sandboxes/${encodeURIComponent(name)}/run`, {
+      method: "POST",
+    }),
+
   policy: () => request<{ rules: Rule[]; fetchedAt: string }>("/api/policy"),
+
+  addPolicyRule: (decision: "allow" | "deny", sandbox: string, hosts: string[]) =>
+    request<PolicyMutationResponse>(`/api/policy/${decision}`, {
+      method: "POST",
+      body: JSON.stringify({ sandbox, hosts }),
+    }),
+
+  checkPolicy: (target: string, sandbox: string) => {
+    const query = new URLSearchParams({ target, sandbox });
+    return request<PolicyCheckResponse>(`/api/policy/check?${query.toString()}`);
+  },
+
+  approvals: () => request<{ approvals: Approval[]; fetchedAt: string }>("/api/approvals"),
+
+  inspectApproval: (id: string) =>
+    request<ApprovalInspectResponse>(`/api/approvals/${encodeURIComponent(id)}`),
+
+  respondApproval: (id: string, option: string) =>
+    request<{ ok: boolean; id: string; option: string }>(
+      `/api/approvals/${encodeURIComponent(id)}/respond`,
+      { method: "POST", body: JSON.stringify({ option }) },
+    ),
 
   activity: () =>
     request<{

@@ -1,10 +1,24 @@
-import { useState, type ReactNode } from "react";
-import { Box, Info, Play, Square, Terminal, Trash2, X } from "lucide-react";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { Box, Info, Play, Plus, Square, Terminal, Trash2, X } from "lucide-react";
 import { api, when } from "../api";
-import type { Sandbox } from "../api";
+import type { CreateEvent, Sandbox } from "../api";
 import { useAsync } from "../hooks";
 import { Badge, Button, ConfirmDialog, Empty, ErrorBox, Filter, Loading, Panel } from "../ui";
 import type { Tone } from "../ui";
+import { Input } from "../components/ui/input";
+
+const AGENTS = [
+  "claude",
+  "codex",
+  "copilot",
+  "cursor",
+  "devin",
+  "docker-agent",
+  "droid",
+  "kiro",
+  "opencode",
+  "shell",
+];
 
 type LifecycleAction = { kind: "start" | "stop" | "remove"; name: string };
 
@@ -85,6 +99,122 @@ function PathList({ paths }: { paths?: string[] }) {
 }
 
 /** Full-row detail used by the right-hand drawer; fixed so it spans the window. */
+function CreateSandboxDialog({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: () => void;
+}) {
+  const [agent, setAgent] = useState("shell");
+  const [workspace, setWorkspace] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [log, setLog] = useState("");
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    setLog("");
+    try {
+      await api.createSandbox(
+        { agent, workspace: workspace.trim(), name: name.trim() },
+        (update: CreateEvent) => {
+          if (update.type === "output") setLog((current) => current + update.data);
+          else if (update.type === "error") setError(update.error);
+        },
+      );
+      onCreated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="create-dialog-title"
+        className="w-full max-w-lg rounded-lg border border-edge bg-panel p-4 shadow-2xl"
+      >
+        <h2 id="create-dialog-title" className="text-sm font-semibold text-ink">
+          Create sandbox
+        </h2>
+        <p className="mt-1 text-xs text-muted">
+          Runs <code className="font-mono">sbx create</code> and streams its progress. Workspace is
+          optional; cloud mode creates without a host path.
+        </p>
+        <form onSubmit={submit} className="mt-4 grid gap-3">
+          <label className="grid gap-1.5">
+            <span className="text-xs font-medium text-ink">Agent</span>
+            <select
+              value={agent}
+              onChange={(e) => setAgent(e.target.value)}
+              className="rounded-md border border-edge bg-surface px-2.5 py-1.5 text-xs text-ink"
+              aria-label="Agent"
+            >
+              {AGENTS.map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1.5">
+            <span className="text-xs font-medium text-ink">Name (optional)</span>
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="my-project"
+              aria-label="Sandbox name"
+              spellCheck={false}
+              className="font-mono"
+            />
+          </label>
+          <label className="grid gap-1.5">
+            <span className="text-xs font-medium text-ink">Workspace (optional)</span>
+            <Input
+              value={workspace}
+              onChange={(e) => setWorkspace(e.target.value)}
+              placeholder="/absolute/path/to/project"
+              aria-label="Workspace"
+              spellCheck={false}
+              className="font-mono"
+            />
+          </label>
+          {error ? (
+            <p className="rounded border border-rose-500/30 bg-rose-500/5 px-2 py-1.5 font-mono text-[11px] break-words text-rose-200">
+              {error}
+            </p>
+          ) : null}
+          {log ? (
+            <pre className="max-h-48 overflow-auto rounded border border-edge bg-surface px-2 py-1.5 font-mono text-[10px] whitespace-pre-wrap text-muted">
+              {log}
+            </pre>
+          ) : null}
+          <div className="flex justify-end gap-2 border-t border-edge pt-3">
+            <Button onClick={onClose} disabled={busy}>
+              Cancel
+            </Button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-md bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200 ring-1 ring-inset ring-emerald-500/30 hover:bg-emerald-500/25 disabled:opacity-50"
+            >
+              {busy ? "Creating…" : "Create sandbox"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 function SandboxInfo({ sandbox, onClose }: { sandbox: Sandbox; onClose: () => void }) {
   return (
     <>
@@ -143,6 +273,9 @@ export default function Sandboxes() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [execBusy, setExecBusy] = useState<string | null>(null);
   const [execError, setExecError] = useState<string | null>(null);
+  const [runBusy, setRunBusy] = useState<string | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
   const [info, setInfo] = useState<Sandbox | null>(null);
 
   const sandboxes = data?.sandboxes ?? [];
@@ -198,6 +331,18 @@ export default function Sandboxes() {
     }
   };
 
+  const openRun = async (name: string) => {
+    setRunError(null);
+    setRunBusy(name);
+    try {
+      await api.runSandbox(name);
+    } catch (err) {
+      setRunError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunBusy(null);
+    }
+  };
+
   return (
     <Panel
       icon={Box}
@@ -208,16 +353,25 @@ export default function Sandboxes() {
           ? `${data.count} total · ${running} running · fetched ${when(data.fetchedAt)}`
           : "Reading `sbx ls --format json`"
       }
-      actions={<Filter value={query} onChange={setQuery} placeholder="Filter sandboxes…" />}
+      actions={
+        <div className="flex items-center gap-2">
+          <Button variant="primary" onClick={() => setCreateOpen(true)}>
+            <Plus size={12} aria-hidden />
+            Create
+          </Button>
+          <Filter value={query} onChange={setQuery} placeholder="Filter sandboxes…" />
+        </div>
+      }
     >
       {loading && !data ? <Loading /> : null}
       {error ? <ErrorBox message={error} onRetry={reload} /> : null}
       {execError ? <ErrorBox title="Terminal failed" message={execError} /> : null}
+      {runError ? <ErrorBox title="Run failed" message={runError} /> : null}
 
       {data && visible.length === 0 ? (
         <Empty>
           {sandboxes.length === 0
-            ? "No sandboxes yet. Create one with `sbx create`."
+            ? "No sandboxes yet. Use Create or `sbx create`."
             : "No sandbox matches this filter."}
         </Empty>
       ) : null}
@@ -305,6 +459,15 @@ export default function Sandboxes() {
                         {execBusy === s.name ? "Opening…" : "Exec"}
                       </Button>
                       <Button
+                        ariaLabel={`Run ${s.name}`}
+                        disabled={runBusy === s.name}
+                        className="px-2 py-1 text-[11px]"
+                        onClick={() => openRun(s.name)}
+                      >
+                        <Play size={11} aria-hidden />
+                        {runBusy === s.name ? "Opening…" : "Run"}
+                      </Button>
+                      <Button
                         ariaLabel={`Remove ${s.name}`}
                         className="px-2 py-1 text-[11px]"
                         onClick={() => ask("remove", s.name)}
@@ -330,6 +493,16 @@ export default function Sandboxes() {
           error={actionError}
           onCancel={cancel}
           onConfirm={() => runAction(action)}
+        />
+      ) : null}
+
+      {createOpen ? (
+        <CreateSandboxDialog
+          onClose={() => setCreateOpen(false)}
+          onCreated={() => {
+            setCreateOpen(false);
+            reload();
+          }}
         />
       ) : null}
     </Panel>

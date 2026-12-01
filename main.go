@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -50,6 +53,7 @@ func main() {
 	openBrowser := flag.Bool("open", true, "open the UI in the default browser")
 	logRequests := flag.Bool("log", false, "log every HTTP request (access log)")
 	detach := flag.Bool("detach", false, "run in the background and return")
+	tokenFlag := flag.String("token", "", "API token (generated when empty)")
 	flag.Parse()
 
 	if *detach && os.Getenv(detachedEnv) != "1" {
@@ -78,7 +82,16 @@ func main() {
 		log.Fatalf("listen: %v", err)
 	}
 
+	token := *tokenFlag
+	if token == "" {
+		token, err = newToken()
+		if err != nil {
+			log.Fatalf("generate auth token: %v", err)
+		}
+	}
+
 	ui := web.New(store, assets)
+	ui.AuthToken = token
 	ui.LogRequests = *logRequests
 	srv := &http.Server{
 		Handler:           ui.Handler(),
@@ -88,18 +101,20 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	url := uiURL(ln.Addr())
+	uiAddr := uiURL(ln.Addr())
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("serve: %v", err)
 		}
 	}()
-	fmt.Printf("sbx-ui running at %s\n", url)
+	fmt.Printf("sbx-ui running at %s\n", uiAddr)
+	fmt.Printf("auth token: %s\n", token)
 
 	if *openBrowser {
 		openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if err := browser.Open(openCtx, url); err != nil {
-			log.Printf("open browser: %v (open %s manually)", err, url)
+		openURL := uiAddr + "/?token=" + url.QueryEscape(token)
+		if err := browser.Open(openCtx, openURL); err != nil {
+			log.Printf("open browser: %v (open %s manually with ?token=...)", err, uiAddr)
 		}
 		cancel()
 	}
@@ -215,6 +230,14 @@ func readPID() (int, error) {
 		return 0, fmt.Errorf("%w: %s", errInvalidPID, pidFile)
 	}
 	return pid, nil
+}
+
+func newToken() (string, error) {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 // uiURL turns the bound address into a URL a browser can open. A wildcard

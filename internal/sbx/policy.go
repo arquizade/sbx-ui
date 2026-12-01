@@ -44,3 +44,13 @@ func (c Client) PolicyLog(ctx context.Context) (string, error) {
 func (c Client) CheckNetwork(ctx context.Context, target string) (string, error) {
 	return c.run(ctx, "policy", "check", "network", target)
 }
+
+// CheckNetworkInSandbox evaluates a target in one sandbox's policy context.
+func (c Client) CheckNetworkInSandbox(ctx context.Context, sandbox, target string) (string, error) {
+	args := []string{"policy", "check", "network"}
+	if sandbox != "" {
+		args = append(args, "--sandbox", sandbox)
+	}
+	args = append(args, target)
+	return c.run(ctx, args...)
+}

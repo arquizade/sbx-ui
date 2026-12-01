@@ -18,6 +18,20 @@ func TerminalCommand(binary string, cloud bool, name string) string {
 	return strings.Join(parts, " ")
 }
 
+// TerminalRunCommand returns the shell command a terminal window should run to
+// attach the agent in an existing sandbox interactively.
+func TerminalRunCommand(binary string, cloud bool, name string) string {
+	if binary == "" {
+		binary = "sbx"
+	}
+	parts := []string{shellQuote(binary)}
+	if cloud {
+		parts = append(parts, "--cloud")
+	}
+	parts = append(parts, "run", "--name", shellQuote(name))
+	return strings.Join(parts, " ")
+}
+
 // shellQuote wraps a value in single quotes, escaping embedded single quotes the
 // way POSIX shells expect.
 func shellQuote(s string) string {

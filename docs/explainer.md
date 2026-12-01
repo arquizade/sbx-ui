@@ -5,9 +5,9 @@
 `sbx-ui` is a local browser front end for Docker Sandboxes. It is a single Go
 binary that shells out to the `sbx` CLI, serves the results as JSON, and hands
 the browser a compiled React app embedded in the same executable. It shows every
-sandbox, the policy rules in force, and allowed or blocked connections on one
-page, and lets you edit the settings that drive the CLI. The CLI remains the
-source of truth; the UI is a view of its state plus a small control surface.
+sandbox, the policy rules in force, and allowed or blocked connections onone page, and lets you create and run sandboxes, add policy rules, answer
+pending approvals, and edit the settings that drive the CLI. The CLI remains the
+source of truth; the UI is a view of its state plus a control surface.
 
 Version `0.1.0`.
 
@@ -16,7 +16,7 @@ Version `0.1.0`.
 - [Layers](#layers)
 - [What each screen does](#what-each-screen-does)
 - [How failures become status codes](#how-failures-become-status-codes)
-- [Why `--no-input` is always passed](#why---no-input-is-always-passed)
+- [Why `--no-input` is always passed](#why-no-input-is-always-passed)
 - [Build and embed pipeline](#build-and-embed-pipeline)
 - [Scripts](#scripts)
 - [Settings](#settings)
@@ -28,12 +28,13 @@ Version `0.1.0`.
 
 ## The one-paragraph version
 
-There is no database and no background worker. Every screen is a thin,
-read-only projection of a stateless CLI command. When you open
-`http://127.0.0.1:8787`, the browser asks Go for JSON; Go reads your saved
-settings, runs `sbx` as a child process with a per-request deadline, parses
-stdout as JSON, and returns it. React renders it. Refresh means "run the CLI
-again".
+There is no database and no background worker. Reads are thin projections of
+stateless CLI commands; writes run the matching `sbx` verb. When you open
+`http://127.0.0.1:8787/?token=...`, the token is exchanged for a cookie and the
+browser asks Go for JSON; Go reads your saved settings, runs `sbx` as a child
+process with a per-request deadline, parses stdout as JSON, and returns it.
+React renders it. Refresh means "run the CLI again"; create streams its output
+over SSE.
 
 ## Request lifecycle
 
@@ -85,14 +86,22 @@ web/                    React + TypeScript + Tailwind, built by Vite into dist/
   listener is bound first, so a bad address is reported before any page opens;
   a failed opener is logged and the server keeps running. Pass `-open=false`
   over SSH or when running as a background service.
+- `-token` flag, default generated, is the API token. The browser is opened
+  with `?token=...`; `web.withAuth` exchanges it for an HttpOnly, SameSite
+  cookie. `-token` pins a stable value for scripts or remote use.
 - `-log` flag, default `false`, enables the per-request access log. The startup
-  line, shutdown message and errors always print; request logs are opt-in
-  because a normal run would otherwise fill the terminal.
+  line, auth token, shutdown message and errors always print; request logs are
+  opt-in because a normal run would otherwise fill the terminal.
 - `-detach` re-executes the binary in a new session, redirects its output to a
   `0600` `.sbx-ui.log`, writes a `0600` `.sbx-ui.pid`, and returns.
   `sbx-ui stop` reads that
   PID, sends SIGTERM, waits up to five seconds, then sends SIGKILL. The shell
   scripts use the same files, so the binary and scripts can stop each other.
+- `service_unix.go` provides the Unix implementation of detached mode — a new
+  session via `Setsid`, plus the `SIGTERM`/`SIGKILL` and liveness primitives
+  behind `sbx-ui stop`. `service_other.go` supplies unsupported-platform stubs,
+  mirroring how `internal/terminal/terminal_other.go` stubs out macOS-only
+  Terminal.app execution.
 - `//go:embed all:dist` puts the compiled frontend inside the binary. `all:`
   includes files whose names start with `.` or `_`, which Vite emits.
 - `http.Server` sets `ReadHeaderTimeout: 5s` and nothing else; per-request
@@ -106,11 +115,19 @@ web/                    React + TypeScript + Tailwind, built by Vite into dist/
 ```go
 mux.HandleFunc("GET /api/status", s.handleStatus)
 mux.HandleFunc("GET /api/sandboxes", s.handleSandboxes)
+mux.HandleFunc("POST /api/sandboxes", s.handleCreateSandbox) // SSE
 mux.HandleFunc("POST /api/sandboxes/{name}/start", s.handleStartSandbox)
 mux.HandleFunc("POST /api/sandboxes/{name}/stop", s.handleStopSandbox)
+mux.HandleFunc("POST /api/sandboxes/{name}/run", s.handleRunSandbox)
 mux.HandleFunc("POST /api/sandboxes/{name}/exec", s.handleExecSandbox)
 mux.HandleFunc("POST /api/sandboxes/{name}/remove", s.handleRemoveSandbox)
 mux.HandleFunc("GET /api/policy", s.handlePolicy)
+mux.HandleFunc("POST /api/policy/allow", s.handlePolicyAllow)
+mux.HandleFunc("POST /api/policy/deny", s.handlePolicyDeny)
+mux.HandleFunc("GET /api/policy/check", s.handlePolicyCheck)
+mux.HandleFunc("GET /api/approvals", s.handleApprovals)
+mux.HandleFunc("GET /api/approvals/{id}", s.handleInspectApproval)
+mux.HandleFunc("POST /api/approvals/{id}/respond", s.handleRespondApproval)
 mux.HandleFunc("GET /api/activity", s.handleActivity)
 mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
@@ -121,11 +138,12 @@ mux.Handle("/", s.static())            // embedded assets + SPA fallback
 Three details that are easy to get wrong:
 
 - **`apiRoutes` is a second copy of the route table.** Go's mux only knows the
-  method+path patterns, so a `POST /api/sandboxes` falls through to the catch-all
-  and would answer `200` with `index.html`. The map lets `handleAPI` answer
-  `405` with an `Allow` header instead. Add a route, add it to the map. The
-  lifecycle routes contain a parameter, so `isSandboxActionPath` performs the
-  same check for `/api/sandboxes/{name}/(start|stop|exec|remove)`.
+  method+path patterns, so a wrong method falls through to the catch-all and
+  would answer `200` with `index.html`. The map lets `handleAPI` answer `405`
+  with an `Allow` header instead. Add a route, add it to the map. The lifecycle
+  routes contain a parameter, so `isSandboxActionPath` performs the same check
+  for `/api/sandboxes/{name}/(start|stop|run|exec|remove)`; `isApprovalPath`
+  covers the approval detail and respond routes.
 - **`static()` checks the file exists before delegating.** If it did not, the
   file server's own 404 would be swallowed and every typo would return HTML.
   Missing assets get a 200 `index.html` so client-side routes survive a reload;
@@ -138,14 +156,19 @@ Three details that are easy to get wrong:
 - `Client{Binary, Cloud, Runner}` is a value type — cheap to copy, no state.
 - `argv()` prepends global flags before the subcommand: `--cloud` when settings
   ask for it, then always `--no-input` (see below).
-- `Runner` is an interface with one method, so tests inject a fake and never
-  shell out: `fakeRunner{stdout: rawJSON}`.
+- `Runner` is the minimal capture interface; tests inject a fake and never
+  shell out: `fakeRunner{stdout: rawJSON}`. `Streamer` is the optional progress
+  interface used by create. `Client.Stream` falls back to `Runner.Run` and emits
+  the captured output in two chunks when a runner does not stream.
 - `ExecRunner` sets `cmd.Cancel` to send **SIGTERM**, not SIGKILL, and
   `WaitDelay: 2s`. Killing a `create`/`run` outright can leave a half-created
   sandbox behind.
 - `*Error` keeps `Args`, `Stdout`, `Stderr`, `ExitCode` and the wrapped error.
   `NotInstalled()`, `TimedOut()` and `Canceled()` are `errors.Is` checks, which
   is what the HTTP layer maps to statuses.
+- `stream.go` adds `ExecRunner.Stream`, which forwards complete lines from
+  stdout and stderr while the process runs. `CreateSandbox` uses it. Approvals
+  have their own list/inspect/respond methods in `approvals.go`.
 - Models are plain structs with the CLI's JSON tags. `decodeJSON` treats empty
   output as "no rows" because several `sbx` commands print nothing rather than
   an empty array. Handlers then normalise a nil slice to `[]` so the UI never
@@ -155,10 +178,12 @@ Three details that are easy to get wrong:
 
 `exec` needs a TTY, so it cannot go through the captured `Runner`: the request
 would hang until the shell exited. `sbx.TerminalCommand` builds
-`sbx exec -it NAME bash` with every argument shell-quoted, and `terminal.Open`
-hands it to Terminal.app through `osascript`. The HTTP call returns once the
-window exists, not when the shell inside it closes. Non-macOS hosts return
-`ErrUnsupported`, which the handler maps to `501 terminal-unsupported`.
+`sbx exec -it NAME bash` with every argument shell-quoted, and `TerminalRunCommand`
+builds `sbx run --name NAME` for the interactive Run action. `terminal.Open`
+hands either command to Terminal.app through `osascript`. The HTTP call returns
+once the window exists, not when the agent or shell inside it closes. Non-macOS
+hosts return `ErrUnsupported`, which the handler maps to `501
+terminal-unsupported`.
 
 ### `internal/browser`
 
@@ -180,8 +205,9 @@ cannot leave a truncated config.
 
 | Screen | API call | CLI command | Notes |
 | --- | --- | --- | --- |
-| Sandboxes | `GET /api/sandboxes` | `sbx ls --format json` | Client-side filter over name, agent, status, workspaces; row Start/Stop/Exec/Remove actions; clicking a row or its info icon opens a details drawer |
-| Policy | `GET /api/policy` | `sbx policy ls --json` | Filter by decision + resource type; `resources` truncated to 3 chips with a `<details>` expansion |
+| Sandboxes | `GET /api/sandboxes` | `sbx ls --format json` | Filter over name, agent, status, workspaces; Create dialog streams output; row Start/Stop/Run/Exec/Remove actions; details drawer |
+| Policy | `GET /api/policy` | `sbx policy ls --json` | Filter by decision + resource type; add allow/deny network rules; check a target against policy |
+| Approvals | `GET /api/approvals` | `sbx policy approval ls --json` | Pending requests; inspect and respond with an offered option |
 | Activity | `GET /api/activity` | `sbx policy log --json` | Allowed/blocked tabs |
 | Settings | `GET`/`PUT /api/settings` | — | Writes the JSON file, no CLI call |
 
@@ -189,15 +215,17 @@ Activity entries render as a generic key/value list rather than a fixed schema,
 because the CLI does not document the per-entry shape and it varies by attempt
 kind. A typed model would silently drop fields the day the CLI adds one.
 
-Start, Stop, Exec and Remove on the Sandboxes table post to
-`/api/sandboxes/{name}/start|stop|exec|remove`. `sbx` has no `start` verb, so
-start is `sbx run --detach --name NAME`: the agent is read from the sandbox's
-stored spec, and detaching avoids opening an interactive session the browser
-cannot show. Stop is `sbx stop NAME`, which keeps the sandbox and its state.
-Remove is `sbx rm --force NAME`; `--force` answers the confirmation prompt that
-`--no-input` would otherwise turn into a failure. Exec is the interactive one:
-the server has no TTY, so it builds `sbx exec -it NAME bash` and asks Terminal.app
-to run it. All four routes reject names outside
+Create posts to `POST /api/sandboxes` and consumes an SSE stream with `start`,
+`output`, `done` and `error` events. Start, Stop, Run, Exec and Remove on the
+Sandboxes table post to `/api/sandboxes/{name}/start|stop|run|exec|remove`.
+`sbx` has no `start` verb, so start is `sbx run --detach --name NAME`: the agent
+is read from the sandbox's stored spec, and detaching avoids opening an
+interactive session the browser cannot show. Stop is `sbx stop NAME`, which
+keeps the sandbox and its state. Remove is `sbx rm --force NAME`; `--force`
+answers the confirmation prompt that `--no-input` would otherwise turn into a
+failure. Run and Exec are interactive: the server has no TTY, so it builds
+`sbx run --name NAME` or `sbx exec -it NAME bash` and asks Terminal.app to run
+it. All lifecycle routes reject names outside
 `[A-Za-z0-9][A-Za-z0-9._-]*` with `400 invalid-name` before doing anything, so a
 name like `--force` cannot be parsed as a CLI flag.
 
@@ -219,6 +247,9 @@ global state library.
 | Unknown `/api/*` | 404 | `not-found` |
 | Invalid or oversized PUT body | 400 | `invalid-body` / `invalid-settings` |
 | Invalid sandbox name on a lifecycle route | 400 | `invalid-name` |
+| Missing or invalid auth token | 401 | `unauthorized` |
+| Cross-origin browser request | 403 | `cross-origin` |
+| Invalid policy host, approval id or create request | 400 | `invalid-host` / `invalid-id` / `invalid-agent` |
 
 `GET /api/status` is the exception: it always answers `200`, with `ok: false`
 and a `kind`. A missing CLI is a configuration problem, not a request failure,
@@ -584,8 +615,7 @@ failure rather than counted as a detection.
 
 ### What gosec found, and what changed
 
-The first run reported seven issues. Five were fixed in code rather than
-suppressed:
+The first run reported six issues, all fixed in code rather than suppressed:
 
 | Rule | Location | Change |
 | --- | --- | --- |
@@ -601,19 +631,21 @@ network, and `0600`/`0750` mean another local account cannot read the file or
 traverse the directory. The `fs.Stat` change also removed a file handle from the
 static-asset path rather than merely silencing the warning.
 
-A later scan after the detach and platform-launcher changes found six more:
+A later scan after the detach, platform-launcher, and streaming changes found
+six more:
 
 | Rule | Location | Change |
 | --- | --- | --- |
 | G702/G204 | `main.go` | local suppression: re-exec the same binary with its own flags, no shell |
 | G204 | `internal/terminal/terminal_darwin.go` | local suppression: fixed `osascript`, script passed as one argv value |
 | G204 | `internal/browser/browser_{darwin,linux,windows}.go` | local suppression: fixed platform opener, URL passed as one argv value |
+| G204 | `internal/sbx/stream.go` | local suppression: the streamed create command uses the same argv-only client |
 | G302 | `main.go` | detached log file `0644` → `0600` |
 | G306 | `main.go` | pid file `0644` → `0600` |
 
-The two file-mode findings were fixed in code. The re-exec, terminal, and
-browser-opener paths are intentional argv-only launches and are suppressed
-locally.
+The two file-mode findings were fixed in code. The re-exec, terminal,
+browser-opener, and streaming paths are intentional argv-only launches and are
+suppressed locally.
 
 A single `gosec` run only loads files matching the host `GOOS`, so a macOS run
 never saw `browser_linux.go`; the Linux CI runner did. `security.sh` now scans
@@ -632,6 +664,11 @@ The `#nosec` markers are all local, with the reason written next to them:
   are passed as an argv slice, and no shell is involved.
 - `G204` in `internal/terminal/terminal_darwin.go`: `osascript` is a fixed
   executable and the AppleScript is a quoted argv value.
+- `G204` in `internal/sbx/stream.go`: streamed create runs the same
+  user-configured `sbx` binary with argv-only arguments, never a shell.
+- `G124` in `internal/web/auth.go`: the default loopback UI is HTTP, so the
+  cookie's `Secure` flag is conditional on `r.TLS`; `HttpOnly` and
+  `SameSite=Strict` are always set.
 - `G204` in `internal/browser/browser_{darwin,linux,windows}.go`: each uses a
   fixed platform opener (`open`, `xdg-open`, or `rundll32`), and the URL is one
   argv value rather than a shell string.
@@ -655,8 +692,8 @@ A `#nosec` marker on (or directly above) the flagged line, naming the rule and
 the reason, keeps the suppression local: no global exclude list, so a genuinely
 new `G204` elsewhere still fails the run.
 
-`gosec` runs once per supported `GOOS`; each run prints `Nosec: 5` on macOS or
-`Nosec: 4` on Linux and Windows, with `Issues: 0`. The suppression count is
+`gosec` runs once per supported `GOOS`; each run prints `Nosec: 7` on macOS or
+`Nosec: 6` on Linux and Windows, with `Issues: 0`. The suppression count is
 visible in CI output, and a newly added one shows up as a changed number in
 review.
 
@@ -707,7 +744,10 @@ The scans matter less than the properties they protect, so it is worth listing
 what the implementation does by construction:
 
 - The listener defaults to `127.0.0.1:8787`; exposing it on the network is an
-explicit `-addr` choice, not a default.
+  explicit `-addr` choice, not a default.
+- Every `/api/` request requires the generated token cookie or a Bearer token.
+  `Origin` and `Sec-Fetch-Site` checks reject cross-site browser requests, and
+  the bootstrap token is exchanged for an HttpOnly, SameSite cookie.
 - Every request runs the CLI with a context deadline taken from
   `timeoutSeconds`, so a hung `sbx` cannot pin a connection open indefinitely.
 - The CLI is invoked with an argv slice, never through a shell, and always with
@@ -742,14 +782,18 @@ internal/terminal/terminal_*.go  macOS AppleScript / unsupported stub
 internal/sbx/runner.go           Runner interface, ExecRunner, *Error
 internal/sbx/client.go           argv assembly, run helpers
 internal/sbx/models.go           Sandbox, PolicyRule, PolicyActivity + parsers
-internal/sbx/policy.go           rule mutations, check (not routed yet)
+internal/sbx/policy.go           allow/deny network rules, policy check
+internal/sbx/approvals.go        approval list, inspect, respond
+internal/sbx/stream.go           streamed process output and sandbox create
 internal/settings/settings.go    settings struct, validation, atomic store
 internal/web/server.go           routes, handlers, status mapping, SPA fallback
+internal/web/actions.go          create, policy mutations, approvals, run
+internal/web/auth.go             token auth and cross-origin rejection
 internal/tests/web               handler tests (external package, fake runner)
 internal/tests/browser           platform mapping + fake-opener tests
 internal/tests/terminal          fake-osascript launcher tests
 internal/tests/main              binary end-to-end: build, serve, SIGTERM
-web/tests/                       17 frontend suites, 100% coverage gate
+web/tests/                       21 frontend suites, 100% coverage gate
 web/vite.config.ts               build outDir, coverage thresholds, lint rules
 install.sh                       bun install + go mod download
 build.sh                         vp build → dist/, go build → bin/sbx-ui
@@ -763,7 +807,7 @@ web/src/App.tsx                  shell, tabs, header, refresh
 web/src/api.ts                   response types, fetch wrapper, formatters
 web/src/hooks.ts                 useAsync
 web/src/ui.tsx                   Panel, Badge, Button, Filter, states
-web/src/views/*.tsx              Sandboxes, Policy, Activity, Settings
+web/src/views/*.tsx              Sandboxes, Policy, Approvals, Activity, Settings
 web/src/styles.css               Tailwind import, theme tokens, table CSS
 ```
 
@@ -782,12 +826,12 @@ in `models.go` when it returns JSON. Never parse a human-readable table.
 
 ## Not built yet
 
-- No rule mutations are routed. `AllowHosts`, `DenyHost` and `CheckNetwork`
-  exist on the client, but there are no endpoints or UI for them.
-- No sandbox lifecycle beyond start/stop/exec/remove (`create`, interactive
-  `run`).
-- No approval queue (`sbx policy approval ls|inspect|respond`).
-- No streaming output: every command is captured to completion, so a slow
-  command looks like a spinner until it finishes or times out.
-- No authentication. The server binds to loopback and assumes a single trusted
-  user; binding it to `0.0.0.0` would expose CLI execution to your network.
+- Policy editing is limited to adding network allow/deny rules. There is no
+  rule removal, HTTP rule editor, filesystem rule editor, or profile editor.
+- Sandbox management beyond the current row actions is not exposed: no prune,
+  copy, port publishing, volume, template, or move commands.
+- Approvals show pending requests only; there is no approval history view.
+- Streaming covers create. Start, stop and remove still wait for the command to
+  finish, while run and exec hand off to Terminal.app.
+- There is no TLS. The token protects the API, but traffic to a non-loopback
+  `-addr` is plaintext unless a reverse proxy terminates HTTPS.

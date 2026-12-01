@@ -538,7 +538,7 @@ func TestPutSettingsReportsSaveFailure(t *testing.T) {
 func TestKnownPathWrongMethodIs405(t *testing.T) {
 	srv := mustServer(t, fakeRunner{})
 
-	rec := do(t, srv, http.MethodPost, "/api/sandboxes", "")
+	rec := do(t, srv, http.MethodPost, "/api/status", "")
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405; body %s", rec.Code, rec.Body)
 	}

@@ -24,6 +24,7 @@ var (
 	binPath   string
 	buildErr  error
 	repoRoot  = filepath.Join("..", "..", "..")
+	mainToken = "test-token"
 )
 
 // binaryPath builds the server once and shares it between tests.
@@ -82,11 +83,21 @@ func isolatedEnv(home string) []string {
 	return append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
 }
 
+func authorizedGet(t *testing.T, url string) (*http.Response, error) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+mainToken)
+	return http.DefaultClient.Do(req)
+}
+
 func waitForReady(t *testing.T, base string, logs *bytes.Buffer) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		resp, err := http.Get(base + "/api/status")
+		resp, err := authorizedGet(t, base+"/api/status")
 		if err == nil {
 			resp.Body.Close()
 			return
@@ -104,7 +115,7 @@ func TestMainServesEmbeddedUIAndShutsDownOnSIGTERM(t *testing.T) {
 	home := t.TempDir()
 
 	var logs bytes.Buffer
-	cmd := exec.Command(binary, "-addr", addr, "-open=false")
+	cmd := exec.Command(binary, "-addr", addr, "-open=false", "-token", mainToken)
 	cmd.Env = isolatedEnv(home)
 	cmd.Stdout = &logs
 	cmd.Stderr = &logs
@@ -123,9 +134,12 @@ func TestMainServesEmbeddedUIAndShutsDownOnSIGTERM(t *testing.T) {
 	if !strings.Contains(logs.String(), "sbx-ui running at http://") {
 		t.Fatalf("missing startup line\n%s", logs.String())
 	}
+	if !strings.Contains(logs.String(), "auth token: "+mainToken) {
+		t.Fatalf("missing auth token line\n%s", logs.String())
+	}
 
 	// The SPA is served from the binary, not from disk.
-	page, err := http.Get(base + "/")
+	page, err := authorizedGet(t, base+"/")
 	if err != nil {
 		t.Fatalf("GET /: %v", err)
 	}
@@ -139,7 +153,7 @@ func TestMainServesEmbeddedUIAndShutsDownOnSIGTERM(t *testing.T) {
 	}
 
 	// A deep link falls back to the same page.
-	deep, err := http.Get(base + "/sandboxes/anything")
+	deep, err := authorizedGet(t, base+"/sandboxes/anything")
 	if err != nil {
 		t.Fatalf("GET deep link: %v", err)
 	}
@@ -150,7 +164,7 @@ func TestMainServesEmbeddedUIAndShutsDownOnSIGTERM(t *testing.T) {
 
 	// Settings are written under the isolated HOME, proving the startup path
 	// resolved the config directory rather than using the developer's own.
-	settingsResp, err := http.Get(base + "/api/settings")
+	settingsResp, err := authorizedGet(t, base+"/api/settings")
 	if err != nil {
 		t.Fatalf("GET /api/settings: %v", err)
 	}
@@ -201,7 +215,7 @@ func TestDetachedServerStopsWithStopCommand(t *testing.T) {
 	home := t.TempDir()
 	addr := freeAddr(t)
 
-	start := exec.Command(binary, "-detach", "-addr", addr, "-open=false")
+	start := exec.Command(binary, "-detach", "-addr", addr, "-open=false", "-token", mainToken)
 	start.Dir = dir
 	start.Env = isolatedEnv(home)
 	out, err := start.CombinedOutput()

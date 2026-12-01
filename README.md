@@ -12,13 +12,18 @@ It is deliberately one process and one file. A small Go `net/http` server wraps
 the `sbx` CLI, turns its output into JSON, and serves a React + TypeScript +
 Tailwind UI embedded in the binary with `go:embed`. Nothing else to deploy, no
 database, no duplicated configuration: `sbx` stays the source of truth, and the UI
-is a view of its state plus a control surface for settings.
+is a view of its state plus a control surface for sandboxes, policy, approvals and
+settings.
 
 What it is for:
 
 - **Sandboxes** — every sandbox and its state, without repeated `sbx ls` calls;
-  start, stop, exec, remove, and full details from a row.
-- **Policy** — the rules that decide what sandboxes may reach.
+  create, start, stop, run, exec, remove, and full details from a row. Create
+  streams `sbx create` output into the dialog.
+- **Policy** — the rules that decide what sandboxes may reach; add allow or deny
+  network rules and check a target against the current policy.
+- **Approvals** — pending requests from the local daemon, with inspect and
+  allow/dismiss responses.
 - **Activity** — allowed and blocked connections in one place.
 - **Settings** — CLI path, cloud mode, and request timeout, editable from the
   page instead of a file.
@@ -55,16 +60,26 @@ second copy. Flags are passed through to the server:
 ./start.sh -addr 127.0.0.1:9000
 ```
 
-Once the listener is bound, the server opens `http://127.0.0.1:8787` in your
-default browser. Pass `-open=false` to skip that, for example over SSH or when
-running it as a background service:
+Once the listener is bound, the server generates an API token, prints it, and
+opens `http://127.0.0.1:8787/?token=...` in your default browser. The token is
+exchanged for an HttpOnly, SameSite cookie, so the page's API calls authenticate
+automatically. Pin the token with `-token` when you need a stable value:
+
+```bash
+./start.sh -token my-local-token
+```
+
+Pass `-open=false` to skip opening a browser, for example over SSH or when
+running it as a background service. The token is printed to `.sbx-ui.log`; open
+the URL shown there with `?token=...` once:
 
 ```bash
 ./start.sh -open=false
+grep 'auth token' .sbx-ui.log
 ```
 
-The server always prints one startup line. Add `--log` to stream a line for
-every HTTP request as well:
+The server always prints one startup line and the auth token. Add `--log` to
+stream a line for every HTTP request as well:
 
 ```bash
 ./bin/sbx-ui --log
@@ -120,19 +135,28 @@ downloads scanners and a vulnerability database. See
 
 ## API
 
-| Method | Path                           | Returns                                |
-| ------ | ------------------------------ | -------------------------------------- |
-| GET    | `/api/status`                  | CLI version, binary, settings path      |
-| GET    | `/api/sandboxes`               | sandboxes and count                     |
-| POST   | `/api/sandboxes/{name}/start`  | restarts a stopped sandbox              |
-| POST   | `/api/sandboxes/{name}/stop`   | stops it, state preserved               |
-| POST   | `/api/sandboxes/{name}/exec`   | opens `sbx exec` in a terminal window   |
-| POST   | `/api/sandboxes/{name}/remove` | deletes it with `sbx rm --force`        |
-| GET    | `/api/policy`                  | policy rules                            |
-| GET    | `/api/activity`                | allowed and blocked connections         |
-| GET    | `/api/settings`                | settings and file path                  |
-| PUT    | `/api/settings`                | validated, persisted settings           |
+| Method | Path                                 | Returns                                |
+| ------ | ------------------------------------ | -------------------------------------- |
+| GET    | `/api/status`                        | CLI version, binary, settings path      |
+| GET    | `/api/sandboxes`                     | sandboxes and count                     |
+| POST   | `/api/sandboxes`                     | streams `sbx create` progress as SSE    |
+| POST   | `/api/sandboxes/{name}/start`        | restarts a stopped sandbox              |
+| POST   | `/api/sandboxes/{name}/stop`         | stops it, state preserved               |
+| POST   | `/api/sandboxes/{name}/run`          | opens `sbx run` in a terminal window    |
+| POST   | `/api/sandboxes/{name}/exec`         | opens `sbx exec` in a terminal window   |
+| POST   | `/api/sandboxes/{name}/remove`       | deletes it with `sbx rm --force`        |
+| GET    | `/api/policy`                        | policy rules                            |
+| POST   | `/api/policy/allow`                  | adds network allow rules                |
+| POST   | `/api/policy/deny`                   | adds network deny rules                 |
+| GET    | `/api/policy/check`                  | checks a target against policy          |
+| GET    | `/api/approvals`                     | pending policy approvals                |
+| GET    | `/api/approvals/{id}`                | inspects one pending approval           |
+| POST   | `/api/approvals/{id}/respond`        | responds with an offered option         |
+| GET    | `/api/activity`                      | allowed and blocked connections         |
+| GET    | `/api/settings`                      | settings and file path                  |
+| PUT    | `/api/settings`                      | validated, persisted settings           |
 
 A missing CLI is reported as `ok: false` with a `kind` rather than failing the
-page. `exec` opens Terminal.app on the host, so it answers `501
-terminal-unsupported` outside macOS. Rule mutations are not routed yet.
+page. `exec` and `run` open Terminal.app on the host, so they answer `501
+terminal-unsupported` outside macOS. Every `/api/` request requires the token
+cookie or a `Bearer` token; cross-origin requests are rejected.

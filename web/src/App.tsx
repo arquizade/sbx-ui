@@ -3,6 +3,7 @@ import {
   Activity as ActivityIcon,
   Box,
   Container,
+  Inbox,
   Loader2,
   PlugZap,
   RefreshCw,
@@ -16,12 +17,14 @@ import { useAsync } from "./hooks";
 import { Badge, Button } from "./ui";
 import Sandboxes from "./views/Sandboxes";
 import Policy from "./views/Policy";
+import Approvals from "./views/Approvals";
 import Activity from "./views/Activity";
 import SettingsView from "./views/Settings";
 
 const TABS = [
   { id: "sandboxes", label: "Sandboxes", icon: Box },
   { id: "policy", label: "Policy", icon: ShieldCheck },
+  { id: "approvals", label: "Approvals", icon: Inbox },
   { id: "activity", label: "Activity", icon: ActivityIcon },
   { id: "settings", label: "Settings", icon: Settings2 },
 ] as const;
@@ -146,6 +149,7 @@ export default function App() {
       <main className="flex-1 py-4">
         {tab === "sandboxes" ? <Sandboxes key={nonce} /> : null}
         {tab === "policy" ? <Policy key={nonce} /> : null}
+        {tab === "approvals" ? <Approvals key={nonce} /> : null}
         {tab === "activity" ? <Activity key={nonce} /> : null}
         {tab === "settings" ? <SettingsView key={nonce} /> : null}
       </main>

@@ -29,17 +29,24 @@ const Version = "0.1.0"
 // SPA catch-all and answering 200 with an HTML page. The lifecycle routes carry
 // a path parameter, so isSandboxActionPath covers those instead.
 var apiRoutes = map[string]string{
-	"/api/status":    http.MethodGet,
-	"/api/sandboxes": http.MethodGet,
-	"/api/policy":    http.MethodGet,
-	"/api/activity":  http.MethodGet,
-	"/api/settings":  http.MethodGet + ", " + http.MethodPut,
+	"/api/status":       http.MethodGet,
+	"/api/sandboxes":    http.MethodGet + ", " + http.MethodPost,
+	"/api/policy":       http.MethodGet,
+	"/api/policy/allow": http.MethodPost,
+	"/api/policy/deny":  http.MethodPost,
+	"/api/policy/check": http.MethodGet,
+	"/api/approvals":    http.MethodGet,
+	"/api/activity":     http.MethodGet,
+	"/api/settings":     http.MethodGet + ", " + http.MethodPut,
 }
 
 // Server wires the sbx client and the settings store to HTTP handlers.
 type Server struct {
 	store  *settings.Store
 	assets fs.FS
+	// AuthToken enables token authentication when non-empty. main always sets
+	// it; tests and embedders can leave it empty to exercise unprotected routes.
+	AuthToken string
 	// Runner overrides the command runner; tests use it to avoid the real CLI.
 	Runner sbx.Runner
 	// Terminal opens a command in the user's terminal; tests use it to avoid
@@ -61,20 +68,32 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/sandboxes", s.handleSandboxes)
+	mux.HandleFunc("POST /api/sandboxes", s.handleCreateSandbox)
 	mux.HandleFunc("POST /api/sandboxes/{name}/start", s.handleStartSandbox)
 	mux.HandleFunc("POST /api/sandboxes/{name}/stop", s.handleStopSandbox)
 	mux.HandleFunc("POST /api/sandboxes/{name}/exec", s.handleExecSandbox)
+	mux.HandleFunc("POST /api/sandboxes/{name}/run", s.handleRunSandbox)
 	mux.HandleFunc("POST /api/sandboxes/{name}/remove", s.handleRemoveSandbox)
 	mux.HandleFunc("GET /api/policy", s.handlePolicy)
+	mux.HandleFunc("POST /api/policy/allow", s.handlePolicyAllow)
+	mux.HandleFunc("POST /api/policy/deny", s.handlePolicyDeny)
+	mux.HandleFunc("GET /api/policy/check", s.handlePolicyCheck)
+	mux.HandleFunc("GET /api/approvals", s.handleApprovals)
+	mux.HandleFunc("GET /api/approvals/{id}", s.handleInspectApproval)
+	mux.HandleFunc("POST /api/approvals/{id}/respond", s.handleRespondApproval)
 	mux.HandleFunc("GET /api/activity", s.handleActivity)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	mux.HandleFunc("/api/", s.handleAPI)
 	mux.Handle("/", s.static())
-	if s.LogRequests {
-		return withLogging(mux)
+	var handler http.Handler = mux
+	if s.AuthToken != "" {
+		handler = s.withAuth(handler)
 	}
-	return mux
+	if s.LogRequests {
+		return withLogging(handler)
+	}
+	return handler
 }
 
 // ---- responses -------------------------------------------------------------
@@ -194,33 +213,7 @@ func (s *Server) handleRemoveSandbox(w http.ResponseWriter, r *http.Request) {
 // handleExecSandbox cannot use sandboxAction: exec is interactive, so it runs in
 // a terminal window on the host instead of through the captured Runner.
 func (s *Server) handleExecSandbox(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	if !validSandboxName(name) {
-		writeError(w, http.StatusBadRequest, "invalid-name", "invalid sandbox name "+strconv.Quote(name))
-		return
-	}
-	st, err := s.store.Load()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "settings", err.Error())
-		return
-	}
-	open := s.Terminal
-	if open == nil {
-		open = terminal.Open
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(st.TimeoutSeconds)*time.Second)
-	defer cancel()
-
-	command := sbx.TerminalCommand(st.Binary, st.Cloud, name)
-	if err := open(ctx, command); err != nil {
-		if errors.Is(err, terminal.ErrUnsupported) {
-			writeError(w, http.StatusNotImplemented, "terminal-unsupported", err.Error())
-			return
-		}
-		writeError(w, http.StatusBadGateway, "terminal-failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, sandboxActionResponse{OK: true, Name: name, Action: "exec"})
+	s.openSandboxTerminal(w, r, "exec", sbx.TerminalCommand)
 }
 
 // sandboxAction validates the path parameter once for both lifecycle calls and
@@ -259,7 +252,7 @@ func isSandboxActionPath(p string) bool {
 		return false
 	}
 	switch parts[1] {
-	case "start", "stop", "exec", "remove":
+	case "start", "stop", "exec", "run", "remove":
 		return true
 	default:
 		return false
@@ -338,6 +331,12 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, "method-not-allowed",
 			"method "+r.Method+" is not allowed on "+r.URL.Path+" (allowed: POST)")
+		return
+	}
+	if allow, ok := isApprovalPath(r.URL.Path); ok {
+		w.Header().Set("Allow", allow)
+		writeError(w, http.StatusMethodNotAllowed, "method-not-allowed",
+			"method "+r.Method+" is not allowed on "+r.URL.Path+" (allowed: "+allow+")")
 		return
 	}
 	writeError(w, http.StatusNotFound, "not-found", "unknown API endpoint: "+r.URL.Path)
