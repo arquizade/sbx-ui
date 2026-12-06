@@ -2,7 +2,7 @@
 #
 # Build the embedded frontend and the server binary.
 #
-#   ./build.sh          # → dist/ and bin/sbx-ui
+#   ./build.sh          # → public/build and bin/sbx-ui
 #
 set -euo pipefail
 
@@ -17,8 +17,8 @@ command -v go >/dev/null 2>&1 || {
   exit 1
 }
 
-echo "▸ frontend: tsc --noEmit && vp build → dist/"
-(cd web && bun run build)
+echo "▸ frontend: bun run build → public/build"
+bun run build
 
 echo "▸ go: build → bin/sbx-ui"
 mkdir -p bin

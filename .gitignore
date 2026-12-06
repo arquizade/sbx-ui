@@ -1,15 +1,23 @@
 # Frontend dependencies
-web/node_modules/
+node_modules/
 
-# Generated frontend assets, embedded into the Go binary
-dist/
+# Generated frontend assets, served from public/
+public/build/
+public/hot
+
+# Environment and generated keys
+.env
+.env.*
+!.env.example
+
+# Runtime state from ./bin/sbx-ui --detach
+.sbx-ui.pid
+.sbx-ui.log
+storage/
 
 # Compiled Go binaries
 bin/
-
-# Runtime state from ./start.sh or ./bin/sbx-ui -detach
-.sbx-ui.pid
-.sbx-ui.log
+app
 
 # Logs and error output
 *.log
@@ -17,7 +25,7 @@ bin/
 logs/
 
 # Test coverage output
-web/coverage/
+coverage/
 
 # macOS metadata
 .DS_Store

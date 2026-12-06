@@ -27,7 +27,6 @@ jobs:
       # Installed up front so check.sh does not need to do it, and so a lockfile
       # mismatch fails here with a clear error instead of midway through the gate.
       - name: Install frontend dependencies
-        working-directory: web
         run: bun install --frozen-lockfile
 
       - name: Run the gate
@@ -38,12 +37,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Not go-version-file: the pinned scanner modules require Go 1.26, above
-      # what the project itself needs. Matching here avoids a surprise
-      # toolchain download inside `go install`.
+      # The application requires Go 1.27. Pin it here too so `go install` of
+      # the scanners does not trigger a surprise toolchain download.
       - uses: actions/setup-go@v6
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
 
       - uses: oven-sh/setup-bun@v2
@@ -51,7 +49,6 @@ jobs:
           bun-version: 1.3.14
 
       - name: Install frontend dependencies
-        working-directory: web
         run: bun install --frozen-lockfile
 
       # Separate job on purpose: govulncheck and gosec download a vulnerability

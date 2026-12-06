@@ -1,0 +1,19 @@
+tmp_dir = "storage/framework/air"
+
+[build]
+cmd = "go build -o ./storage/framework/air/sbx-ui ."
+# -open=false: a rebuild must not open a new browser tab.
+entrypoint = ["./storage/framework/air/sbx-ui", "-open=false"]
+include_ext = ["go", "html"]
+include_file = ["go.mod", "go.sum", ".env"]
+exclude_dir = [".git", ".air", "bin", "node_modules", "public", "storage"]
+delay = 300
+send_interrupt = true
+kill_delay = "20s"
+
+[log]
+main_only = true
+
+[misc]
+clean_on_exit = true
+startup_banner = ""

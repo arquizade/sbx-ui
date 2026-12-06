@@ -11,9 +11,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$(go env GOPATH)/bin:$PATH"
 
-# Pinned so CI and laptops report the same findings. Both scanner modules
-# require Go 1.26; with GOTOOLCHAIN=auto (the default) `go install` fetches it
-# when the local toolchain is older.
+# Pinned so CI and laptops report the same findings. The scanner modules need
+# Go 1.26+, and the application itself needs Go 1.27; with GOTOOLCHAIN=auto (the
+# default) `go install` fetches whichever toolchain is older locally.
 GOVULNCHECK_VERSION="v1.10.0"
 GOSEC_VERSION="v2.30.0"
 GITLEAKS_VERSION="v8.30.1"
@@ -59,37 +59,16 @@ step "go: static security analysis (gosec, all supported GOOS)"
 # A host-only scan never loads another platform's build-tagged files: macOS
 # does not see browser_linux.go, and Linux does not see browser_darwin.go. Scan
 # every supported GOOS so a platform-specific finding cannot hide until CI.
-#
-# dist/ is gitignored, so a fresh checkout has nothing for `//go:embed all:dist`
-# to match. A temporary placeholder keeps package loading clean; it is removed
-# on exit and is not needed for static analysis.
-created_dist_dir=0
-created_placeholder=0
-if [ ! -d dist ]; then
-  mkdir -p dist
-  created_dist_dir=1
-fi
-if [ -z "$(find dist -type f -print -quit)" ]; then
-  : > dist/.security-placeholder
-  created_placeholder=1
-fi
-cleanup_dist() {
-  if [ "$created_placeholder" = 1 ]; then rm -f dist/.security-placeholder; fi
-  if [ "$created_dist_dir" = 1 ]; then rmdir dist 2>/dev/null || true; fi
-}
-trap cleanup_dist EXIT
 for target in darwin linux windows; do
   printf '  %s\n' "$target"
   GOOS="$target" gosec -quiet ./...
 done
-cleanup_dist
-trap - EXIT
 ok "gosec clean for darwin, linux and windows"
 
 # ---- frontend --------------------------------------------------------------
 
 step "frontend: dependency advisories (bun audit)"
-(cd web && bun audit)
+bun audit
 ok "no advisories"
 
 # ---- repository -------------------------------------------------------------

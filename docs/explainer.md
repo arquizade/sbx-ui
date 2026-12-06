@@ -1,5 +1,10 @@
 # How sbx-ui works
 
+> **Note:** this document describes the original `net/http` server. sbx-ui now
+> runs on Laravel for Go with Inertia + React (see the README for the layout).
+> The CLI logic, API contract, screens and security model described below are
+> unchanged; only the serving layer moved.
+
 ## About
 
 `sbx-ui` is a local browser front end for Docker Sandboxes. It is a single Go
@@ -79,20 +84,20 @@ web/                    React + TypeScript + Tailwind, built by Vite into dist/
 
 ### `main.go`
 
-- `-addr` flag, default `127.0.0.1:8787`. Loopback-only by default on purpose:
+- `--addr` flag, default `127.0.0.1:8787`. Loopback-only by default on purpose:
   this process can run `sbx` commands on your behalf, so it should not be
   reachable from the network without you deciding to change the address.
-- `-open` flag, default `true`, launches the UI in the default browser. The
+- `--open` flag, default `true`, launches the UI in the default browser. The
   listener is bound first, so a bad address is reported before any page opens;
-  a failed opener is logged and the server keeps running. Pass `-open=false`
+  a failed opener is logged and the server keeps running. Pass `--open=false`
   over SSH or when running as a background service.
-- `-token` flag, default generated, is the API token. The browser is opened
+- `--token` flag, default generated, is the API token. The browser is opened
   with `?token=...`; `web.withAuth` exchanges it for an HttpOnly, SameSite
-  cookie. `-token` pins a stable value for scripts or remote use.
+  cookie. `--token` pins a stable value for scripts or remote use.
 - `-log` flag, default `false`, enables the per-request access log. The startup
   line, auth token, shutdown message and errors always print; request logs are
   opt-in because a normal run would otherwise fill the terminal.
-- `-detach` re-executes the binary in a new session, redirects its output to a
+- `--detach` re-executes the binary in a new session, redirects its output to a
   `0600` `.sbx-ui.log`, writes a `0600` `.sbx-ui.pid`, and returns.
   `sbx-ui stop` reads that
   PID, sends SIGTERM, waits up to five seconds, then sends SIGKILL. The shell
@@ -332,17 +337,17 @@ Four scripts wrap the toolchain so the README can stay short:
 | --- | --- |
 | `./install.sh` | `bun install --frozen-lockfile` in `web/`, then `go mod download` |
 | `./build.sh` | `bun run build` (`tsc --noEmit && vp build` → `dist/`), then `go build -trimpath -o bin/sbx-ui .` |
-| `./start.sh` | builds if `bin/sbx-ui` is missing, then starts it under `nohup` (opening the browser unless `-open=false`), writing `.sbx-ui.pid` and a fresh `.sbx-ui.log` |
+| `./start.sh` | builds if `bin/sbx-ui` is missing, then starts it under `nohup` (opening the browser unless `--open=false`), writing `.sbx-ui.pid` and a fresh `.sbx-ui.log` |
 | `./stop.sh` | reads the pid file, sends SIGTERM, waits up to 5s, then KILL; removes the pid file |
 
 The running server writes `.sbx-ui.log` and `.sbx-ui.pid`. Those are runtime
 state, not source, and are ignored by Git along with other `*.log` and `*.err`
 files. The explainer itself is tracked documentation, not a log.
 
-`start.sh` forwards its arguments to the binary, so `./start.sh -addr
-127.0.0.1:9000` needs no edits, `./start.sh -open=false` starts without a
+`start.sh` forwards its arguments to the binary, so `./start.sh --addr
+127.0.0.1:9000` needs no edits, `./start.sh --open=false` starts without a
 browser, and `./start.sh -log` writes the access log to `.sbx-ui.log` as well.
-The binary's own `./bin/sbx-ui -detach` and `./bin/sbx-ui stop` use the same pid
+The binary's own `./bin/sbx-ui --detach` and `./bin/sbx-ui stop` use the same pid
 and log files, so either entry point can stop a server started by the other. It refuses to start a second copy while the pid
 file points at a live process, and after a one-second grace period it reports the
 log tail if the process died (port already in use, missing embedded UI) instead of
@@ -467,7 +472,7 @@ or write real user settings. It then polls `/api/status` until ready and asserts
 that `/` and a deep link both return the embedded HTML, that `/api/settings`
 reports the temp settings path, and that SIGTERM exits 0 after logging
 `stopped`, and that the one-line `sbx-ui running at …` startup message appears.
-The server is started with `-open=false`, so the test never opens a browser. A second test passes `-addr 127.0.0.1:not-a-port` and expects the
+The server is started with `--open=false`, so the test never opens a browser. A second test passes `--addr 127.0.0.1:not-a-port` and expects the
 `listen:` failure to exit non-zero. `requireDist` skips the file when
 `dist/index.html` is missing, because the binary cannot be built without it.
 
@@ -476,7 +481,7 @@ The harness is small enough to read in one screen:
 ```go
 addr := freeAddr(t)          // net.Listen("tcp", "127.0.0.1:0"), read port, close
 home := t.TempDir()
-cmd := exec.Command(binary, "-addr", addr, "-open=false")
+cmd := exec.Command(binary, "--addr", addr, "--open=false")
 cmd.Env = isolatedEnv(home)  // inherited HOME and XDG_CONFIG_HOME are dropped
 cmd.Stdout, cmd.Stderr = &logs, &logs
 
@@ -490,7 +495,7 @@ settings path reported by the API must live under the temp `HOME` (and its
 directory must exist), and shutdown is judged by the process exit status plus the
 log line, not by reaching into server internals. `t.Cleanup` kills the process if
 a failure skips the shutdown path. `TestDetachedServerStopsWithStopCommand`
-starts the binary with `-detach` in a temp working directory, waits for it, runs
+starts the binary with `--detach` in a temp working directory, waits for it, runs
 `sbx-ui stop`, and checks that the pid file is gone;
 `TestStopCommandReportsNotRunning` covers the empty case.
 
@@ -744,7 +749,7 @@ The scans matter less than the properties they protect, so it is worth listing
 what the implementation does by construction:
 
 - The listener defaults to `127.0.0.1:8787`; exposing it on the network is an
-  explicit `-addr` choice, not a default.
+  explicit `--addr` choice, not a default.
 - Every `/api/` request requires the generated token cookie or a Bearer token.
   `Origin` and `Sec-Fetch-Site` checks reject cross-site browser requests, and
   the bootstrap token is exchanged for an HttpOnly, SameSite cookie.
@@ -834,4 +839,4 @@ in `models.go` when it returns JSON. Never parse a human-readable table.
 - Streaming covers create. Start, stop and remove still wait for the command to
   finish, while run and exec hand off to Terminal.app.
 - There is no TLS. The token protects the API, but traffic to a non-loopback
-  `-addr` is plaintext unless a reverse proxy terminates HTTPS.
+  `--addr` is plaintext unless a reverse proxy terminates HTTPS.

@@ -10,8 +10,6 @@ useDefault = true
 description = "vendored dependencies and build output"
 paths = [
   '''node_modules/''',
-  '''web/node_modules/''',
   '''dist/''',
-  '''web/dist/''',
   '''coverage/''',
 ]

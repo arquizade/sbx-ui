@@ -2,9 +2,9 @@
 #
 # One-command verification for the whole project.
 #
-# Order matters: the frontend builds dist/, and Go embeds it, so the asset build
-# has to happen before any go command. Every step runs without a pipe so the
-# script exits with the status of the command that actually failed.
+# Order matters: the frontend builds public/build, and the Go tests render the
+# Inertia root view against it. Every step runs without a pipe so the script
+# exits with the status of the command that actually failed.
 #
 #   ./check.sh
 #
@@ -38,27 +38,27 @@ command -v go >/dev/null 2>&1 || die "go not found"
 
 # ---- frontend --------------------------------------------------------------
 
-if [ ! -x web/node_modules/.bin/vp ]; then
+if [ ! -x node_modules/.bin/vp ]; then
   step "frontend: install dependencies (bun install)"
-  (cd web && bun install --frozen-lockfile)
+  bun install --frozen-lockfile
 fi
 
 step "frontend: format, lint, type-check (vp check)"
-(cd web && bun run check)
+bun run check
 
 step "frontend: tests + coverage gate (vp test --coverage)"
-(cd web && bun run test:coverage)
+bun run test:coverage
 
-step "frontend: production build into dist/ (vp build)"
-(cd web && bun run build)
+step "frontend: production build into public/build (vp build)"
+bun run build
 
 # ---- Go --------------------------------------------------------------------
 
 step "go: gofmt"
-unformatted="$(gofmt -l main.go internal)"
+unformatted="$(gofmt -l main.go sbx settings terminal browser handlers routes bootstrap services middleware tests resources)"
 if [ -n "$unformatted" ]; then
   printf '%s\n' "$unformatted" >&2
-  die "unformatted files (fix with: gofmt -w main.go internal)"
+  die "unformatted files (fix with: gofmt -w main.go sbx settings terminal browser handlers routes bootstrap services middleware tests resources)"
 fi
 ok "gofmt clean"
 
@@ -70,17 +70,21 @@ go vet ./...
 
 step "go: tests"
 # -count=1 defeats the test cache: a green gate should mean the tests ran.
-# -coverpkg aggregates the external tests in internal/tests over the real
-# packages; without it each test binary would only report its own (empty) package.
+go test -count=1 ./...
+
+# The 100% gate covers the CLI-facing packages that predate the port. The
+# framework packages (handlers, routes, middleware) have their own feature
+# tests under tests/feature.
+step "go: coverage over CLI packages"
 profile="$(mktemp)"
 trap 'rm -f "$profile"' EXIT
-# Run every internal package so the white-box tests next to settings and web
-# are included, not just the external tests under internal/tests.
-go test -coverpkg=./internal/... -count=1 -coverprofile="$profile" ./internal/...
+go test -coverpkg=./sbx/...,./settings/...,./terminal/...,./browser/... -count=1 -coverprofile="$profile" \
+  ./sbx/... ./settings/... ./terminal/... ./browser/... \
+  ./tests/sbx/... ./tests/settings/... ./tests/terminal/... ./tests/browser/...
 coverage="$(go tool cover -func="$profile" | tail -1 | awk '{print $3}')"
 if [ "$coverage" != "100.0%" ]; then
-  die "coverage $coverage over ./internal/... (want 100.0%)"
+  die "coverage $coverage over the CLI packages (want 100.0%)"
 fi
-ok "coverage $coverage over ./internal/..."
+ok "coverage $coverage over the CLI packages"
 
 printf '\n%s✓ all checks passed in %ss%s\n' "$green" "$((SECONDS - started))" "$reset"
