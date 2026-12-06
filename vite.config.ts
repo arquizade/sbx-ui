@@ -11,14 +11,22 @@ import laravel from "laravel-vite-plugin";
 // writes the manifest and versioned files that the `vite` template helper
 // reads. In dev, `vp dev` serves the same entry and the page loads it through
 // public/hot.
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
-    laravel({
-      input: ["resources/js/main.tsx"],
-      publicDirectory: "public",
-      refresh: false,
-      detectTls: false,
-    }),
+    // Vitest resolves this config with command "serve", and laravel-vite-plugin
+    // refuses to start the HMR server when CI is set. The tests render
+    // components directly, so they do not need the manifest plugin at all;
+    // keep it for `vp dev` and `vp build`.
+    ...(mode === "test"
+      ? []
+      : [
+          laravel({
+            input: ["resources/js/main.tsx"],
+            publicDirectory: "public",
+            refresh: false,
+            detectTls: false,
+          }),
+        ]),
     react(),
     tailwindcss(),
   ],
@@ -79,4 +87,4 @@ export default defineConfig({
       "react/jsx-no-target-blank": "error",
     },
   },
-});
+}));
